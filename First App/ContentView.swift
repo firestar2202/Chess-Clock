@@ -7,14 +7,17 @@ import Combine
 struct Player: Identifiable, Equatable {
     enum Side: String, CaseIterable, Identifiable {
         case white, black
-        var id: String { rawValue }   // ✅ makes Side Identifiable
+        var id: String { rawValue }
     }
     let id = UUID()
     let side: Side
     var songURL: URL?
     var songTitle: String = "No song"
-    var songDuration: TimeInterval = 0 // seconds
-    var remaining: TimeInterval = 0    // seconds (synced with duration)
+    var songDuration: TimeInterval = 0
+    var remaining: TimeInterval = 0
+    
+    var increment: TimeInterval = 0   // e.g. 2 for 3+2
+    var delay: TimeInterval = 0       // e.g. 2 for 5|2
 
     mutating func load(from asset: AVURLAsset) {
         songDuration = CMTimeGetSeconds(asset.duration)
@@ -23,6 +26,7 @@ struct Player: Identifiable, Equatable {
     }
 }
 
+
 // MARK: - Audio manager (one player active at a time)
 final class AudioManager: ObservableObject {
     private var players: [UUID: AVAudioPlayer] = [:]
@@ -30,10 +34,12 @@ final class AudioManager: ObservableObject {
         let data = try Data(contentsOf: url)
         let av = try AVAudioPlayer(data: data)
         av.prepareToPlay()
+        av.numberOfLoops = -1   // ✅ loop indefinitely
         players[playerID] = av
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
     }
+
 
     func play(for playerID: UUID, startingAt currentTimeFromSongStart: TimeInterval) {
         guard let p = players[playerID] else { return }
@@ -53,6 +59,17 @@ final class AudioManager: ObservableObject {
     func duration(for playerID: UUID) -> TimeInterval? {
         players[playerID]?.duration
     }
+    func rewind(for playerID: UUID, by seconds: TimeInterval) {
+        guard let p = players[playerID] else { return }
+        let newTime = max(0, p.currentTime - seconds)
+        p.currentTime = newTime
+    }
+    func setStartOffset(for playerID: UUID, to time: TimeInterval) {
+        guard let p = players[playerID] else { return }
+        p.currentTime = max(0, min(time, p.duration))
+    }
+
+
 }
 
 // MARK: - Clock engine
@@ -61,6 +78,8 @@ final class ClockEngine: ObservableObject {
     @Published var black = Player(side: .black)
     @Published var activeSide: Player.Side? = nil
     @Published var isPaused = true
+    @Published var expiredSide: Player.Side? = nil
+
 
     private var timer: AnyCancellable?
     private let tickInterval: TimeInterval = 0.1
@@ -131,25 +150,50 @@ final class ClockEngine: ObservableObject {
         if let dur = white.songDuration as TimeInterval? { white.remaining = dur }
         if let dur = black.songDuration as TimeInterval? { black.remaining = dur }
         activeSide = nil
+        expiredSide = nil
         if let id = white.id as UUID? { audio.stop(for: id) }
         if let id = black.id as UUID? { audio.stop(for: id) }
     }
 
     func tap(side pressedSide: Player.Side) {
-        // Only accept taps while running and from the side whose clock is currently ticking
         guard !isPaused, activeSide == pressedSide else { return }
 
-        // Pause current side's audio
-        if let id = activePlayerID { audio.pause(for: id) }
+        // Apply increment to the player that just moved
+        switch pressedSide {
+        case .white:
+            if white.increment > 0 {
+                white.remaining += white.increment
+                if let id = activePlayerID {
+                    audio.pause(for: id)
+                    audio.rewind(for: id, by: white.increment)
+                }
+            } else if let id = activePlayerID {
+                audio.pause(for: id)
+            }
+        case .black:
+            if black.increment > 0 {
+                black.remaining += black.increment
+                if let id = activePlayerID {
+                    audio.pause(for: id)
+                    audio.rewind(for: id, by: black.increment)
+                }
+            } else if let id = activePlayerID {
+                audio.pause(for: id)
+            }
+        }
 
         // Hand the turn to the opponent
         let next: Player.Side = (pressedSide == .white) ? .black : .white
         activeSide = next
         lastTick = Date()
 
-        // Start opponent's audio synced to their remaining time
-        syncAudioToClock()
+        // Handle delay for opponent before starting their audio
+        let delay = (next == .white) ? white.delay : black.delay
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            self.syncAudioToClock()
+        }
     }
+
 
     private func tick() {
         guard !isPaused, let last = lastTick, let side = activeSide else { return }
@@ -169,6 +213,7 @@ final class ClockEngine: ObservableObject {
 
     private func timeExpired(for side: Player.Side) {
         pause()
+        expiredSide = side
         // Optionally: haptic / alert could go here
     }
 
@@ -184,6 +229,75 @@ final class ClockEngine: ObservableObject {
         }
     }
 }
+extension ClockEngine {
+        enum TimeControl: String, CaseIterable, Identifiable {
+            case threePlusTwo = "3+2"
+            case fiveDelayTwo = "5|2"
+            case tenPlusThree = "10+3"
+            case bullet = "1+0"
+            case tester = "5s"
+            
+            var id: String { rawValue }
+            
+            var baseTime: TimeInterval {
+                switch self {
+                case .threePlusTwo: return 3 * 60
+                case .fiveDelayTwo: return 5 * 60
+                case .tenPlusThree: return 10 * 60
+                case .bullet:       return 60
+                case .tester:       return 5
+                }
+            }
+            
+            var increment: TimeInterval {
+                switch self {
+                case .threePlusTwo: return 2
+                case .tenPlusThree: return 3
+                case .bullet, .tester, .fiveDelayTwo: return 0
+                }
+            }
+            
+            var delay: TimeInterval {
+                switch self {
+                case .fiveDelayTwo: return 2
+                default: return 0
+                }
+            }
+        }
+    
+    func applyTimeControl(_ control: TimeControl) {
+        // Update increments/delays
+        white.increment = control.increment
+        black.increment = control.increment
+        white.delay = control.delay
+        black.delay = control.delay
+
+        // Set base times
+        white.remaining = control.baseTime
+        black.remaining = control.baseTime
+
+        // Adjust offsets so song end aligns with timer end
+        let whiteDur = white.songDuration
+        if whiteDur > 0 {
+            let startOffset = max(0, whiteDur - control.baseTime)
+            audio.setStartOffset(for: white.id, to: startOffset)
+        }
+
+        let blackDur = black.songDuration
+        if blackDur > 0 {
+            let startOffset = max(0, blackDur - control.baseTime)
+            audio.setStartOffset(for: black.id, to: startOffset)
+        }
+
+
+        // ✅ Don’t auto-play here — just sync the current active side
+        if let _ = activeSide {
+            syncAudioToClock()
+        }
+    }
+
+}
+
 
 // MARK: - UI
 struct ContentView: View {
@@ -192,53 +306,85 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                Spacer()
+            ZStack {
+                VStack(spacing: 12) {
+                    Spacer()
+                    // BLACK SIDE
+                    playerPanel(player: engine.black, backColor: Color(white: 0.15))
+                        .rotationEffect(.degrees(180))
+                        .onTapGesture { engine.tap(side: .black) }
+                    
+                    // Controls
+                    HStack(spacing: 12) {
+                        Button(engine.isPaused ? "Start" : "Pause") {
+                            engine.isPaused ? engine.startOrResume() : engine.pause()
+                        }
+                        .buttonStyle(.borderedProminent)
 
-                // BLACK SIDE (top)
-                playerPanel(player: engine.black, backColor: Color(white: 0.15))
-                    .rotationEffect(.degrees(180)) // classic chess clock feel
-                    .onTapGesture { engine.tap(side: .black) }
+                        Button("Reset") { engine.reset() }
+                            .buttonStyle(.bordered)
 
-                // Controls
-                HStack(spacing: 12) {
-                    Button(engine.isPaused ? "Start" : "Pause") {
-                        engine.isPaused ? engine.startOrResume() : engine.pause()
+                        Menu("Songs") {
+                            Button("Pick White Song…") { showPickerFor = .white }
+                            Button("Pick Black Song…") { showPickerFor = .black }
+                            Divider()
+                            Button("Load Bundled Samples") { loadBundledSamples() }
+                        }
+
+                        Menu("Time Control") {
+                            ForEach(ClockEngine.TimeControl.allCases) { option in
+                                Button(option.rawValue) {
+                                    engine.applyTimeControl(option)
+                                }
+                            }
+                        }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .padding(.vertical, 6)
 
-                    Button("Reset") { engine.reset() }
-                        .buttonStyle(.bordered)
+                    // WHITE SIDE
+                    playerPanel(player: engine.white, backColor: Color(white: 0.95))
+                        .onTapGesture { engine.tap(side: .white) }
 
-                    Menu("Songs") {
-                        Button("Pick White Song…") { showPickerFor = .white }
-                        Button("Pick Black Song…") { showPickerFor = .black }
-                        Divider()
-                        Button("Load Bundled Samples") { loadBundledSamples() }   // ✅ calls helper
-                    }
+                    Spacer(minLength: 8)
                 }
-                .padding(.vertical, 6)
+                .padding()
+                .navigationTitle(engine.expiredSide == nil ? "Song Chess Clock" : "")
 
-                // WHITE SIDE (bottom)
-                playerPanel(player: engine.white, backColor: Color(white: 0.95))
-                    .onTapGesture { engine.tap(side: .white) }
+                // 🔴 Full-screen overlay when time expires
+                if let loser = engine.expiredSide {
+                    Color.red
+                        .ignoresSafeArea()
+                        .overlay(
+                            VStack(spacing: 24) {
+                                Text("\(loser.rawValue.capitalized) has run out of time!")
+                                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                                    .foregroundColor(.white)
+                                    .multilineTextAlignment(.center)
 
-                Spacer(minLength: 8)
-            }
-            .padding()
-            .navigationTitle("Song Chess Clock")
-            .sheet(item: $showPickerFor) { side in
-                AudioPicker { url in
-                    if let url { engine.pickSong(for: side, url: url) }
+                                Button(action: {
+                                    engine.reset()
+                                }) {
+                                    Text("Reset")
+                                        .font(.title2.weight(.semibold))
+                                        .padding(.horizontal, 32)
+                                        .padding(.vertical, 12)
+                                        .background(Color.white)
+                                        .foregroundColor(.red)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        )
                 }
+
             }
+
         }
     }
     
     private func loadBundledSamples() {
         func url(_ name: String) -> URL? { Bundle.main.url(forResource: name, withExtension: "mp3") }
         if let u = url("The Long Count") { engine.pickSong(for: .white, url: u) }
-        if let u = url("The Weeknd - The Hills") { engine.pickSong(for: .black, url: u) }
+        if let u = url("Instant Crush") { engine.pickSong(for: .black, url: u) }
     }
 
     @ViewBuilder
