@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		F351EF272E89830800AF4FF9 /* SpotifyiOS in Frameworks */ = {isa = PBXBuildFile; productRef = F351EF262E89830800AF4FF9 /* SpotifyiOS */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		F351EEFD2E89730A00AF4FF9 /* First App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "First App.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -23,6 +27,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F351EF272E89830800AF4FF9 /* SpotifyiOS in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -65,6 +70,7 @@
 			);
 			name = "First App";
 			packageProductDependencies = (
+				F351EF262E89830800AF4FF9 /* SpotifyiOS */,
 			);
 			productName = "First App";
 			productReference = F351EEFD2E89730A00AF4FF9 /* First App.app */;
@@ -94,6 +100,9 @@
 			);
 			mainGroup = F351EEF42E89730A00AF4FF9;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				F351EF252E89830800AF4FF9 /* XCRemoteSwiftPackageReference "ios-sdk" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = F351EEFE2E89730A00AF4FF9 /* Products */;
 			projectDirPath = "";
@@ -328,6 +337,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		F351EF252E89830800AF4FF9 /* XCRemoteSwiftPackageReference "ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/spotify/ios-sdk";
+			requirement = {
+				branch = master;
+				kind = branch;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		F351EF262E89830800AF4FF9 /* SpotifyiOS */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F351EF252E89830800AF4FF9 /* XCRemoteSwiftPackageReference "ios-sdk" */;
+			productName = SpotifyiOS;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = F351EEF52E89730A00AF4FF9 /* Project object */;
 }
